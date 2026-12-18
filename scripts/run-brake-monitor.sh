@@ -31,13 +31,15 @@ echo "Using Proton: $PROTON_BIN"
 echo "Running brake monitor..."
 echo ""
 
-BRAKE_MONITOR_EXE="$ROOT_DIR/target/x86_64-pc-windows-gnu/release/brake_monitor.exe"
+BRAKE_MONITOR_EXE="$ROOT_DIR/build/brake_monitor.exe"
 
-if [ ! -f "$BRAKE_MONITOR_EXE" ]; then
-  echo "Error: brake_monitor.exe not found at $BRAKE_MONITOR_EXE" >&2
-  echo "Run: cd $ROOT_DIR && cargo build --release --bin brake_monitor" >&2
+if ! command -v go >/dev/null 2>&1; then
+  echo "Error: Go toolchain not found; install it to build brake_monitor.exe." >&2
   exit 1
 fi
+
+# Always rebuild: it is fast and avoids running a stale monitor.
+(cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BRAKE_MONITOR_EXE" ./cmd/brake_monitor)
 
 # Determine prefix path from Steam library paths
 PREFIX=""

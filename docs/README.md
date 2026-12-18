@@ -10,8 +10,7 @@ The approach extends [moza-rpm](https://github.com/wildernessmith/moza-rpm) whic
 - Moza R9 base
 - GS V2 wheel
 - `protontricks`
-- `cargo` and `rustup`
-- `mingw-w64`
+- Go 1.26 or newer (see `go.mod`; the bridge is cross-compiled to a Windows executable, no MinGW needed)
 - `zenity` (optional, for live status window)
 
 ## Configuration
@@ -39,9 +38,7 @@ All scripts will automatically load `secrets.json` and use these values.
 ## 1. Install prerequisites on CachyOS
 
 ```bash
-sudo pacman -Syu --needed base-devel rustup mingw-w64 protontricks wine-staging jq zenity
-rustup default stable
-rustup target add x86_64-pc-windows-gnu
+sudo pacman -Syu --needed base-devel go protontricks wine-staging jq zenity
 ```
 
 Note: `jq` is required for parsing the `secrets.json` configuration file.
@@ -49,10 +46,12 @@ Note: `jq` is required for parsing the `secrets.json` configuration file.
 ## 2. Build the bridge
 
 ```bash
-cargo build --release --target x86_64-pc-windows-gnu
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o moza-rpm.exe ./cmd/moza-rpm
 ```
 
-The resulting executable will be copied to the project root as `moza-rpm.exe` when you run the launch or setup scripts.
+This produces `moza-rpm.exe` in the project root. `scripts/run-moza-rpm.sh` also rebuilds it automatically when the Go sources are newer than the executable.
+
+The previous `acevo` (Assetto Corsa Evo) mode from the Rust version was not carried over.
 
 ## 3. Make the wheel device visible to Proton
 

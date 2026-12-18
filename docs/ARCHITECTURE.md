@@ -1,14 +1,14 @@
 # Moza RPM Bridge - Architecture Guide
 
-Welcome! This document explains how the Moza RPM bridge project is organized and how all the pieces fit together. It's written for developers new to Rust or this codebase.
+This document explains how the Moza RPM bridge is organized and how the pieces fit together. It is written for developers new to Go or this codebase.
 
 ## Table of Contents
 
 1. [Project Overview](#project-overview)
-2. [Module Structure](#module-structure)
+2. [Package Structure](#package-structure)
 3. [Data Flow](#data-flow)
 4. [Concurrency Model](#concurrency-model)
-5. [Key Concepts](#key-concepts)
+5. [Building and Testing](#building-and-testing)
 6. [Common Tasks](#common-tasks)
 
 ## Project Overview
@@ -29,323 +29,165 @@ Le Mans Ultimate (Game)
 3. Sends serial commands to the Moza wheel to update the LED display
 4. Allows real-time configuration changes via a GUI without restarting
 
-## Module Structure
+The bridge is written in Go and cross-compiled to a Windows executable (`GOOS=windows`), which then runs inside the same Proton prefix as the game so it can open the game's named shared-memory mapping and the Wine `COM1` serial port.
 
-The project is organized into a library (`lib.rs`) and a binary (`main.rs`). Here's what each module does:
+## Package Structure
 
-### `src/lib.rs` - Library Documentation
-The entry point for the library. Contains:
-- Overall architecture overview (the diagram you see in `cargo doc`)
-- Links to all submodules with brief descriptions
-- Example of how to add new telemetry values
-- Concurrency model explanation
+```
+cmd/
+  moza-rpm/        main bridge executable
+  lmu_dump/        debug tool: watch raw float32 offsets in LMU shared memory
+  brake_monitor/   debug tool: scan candidate offsets for brake pedal activity
+internal/
+  lmu/             LMU shared-memory reader (offsets, decoding, normalization)
+  moza/            Moza serial protocol (packets, checksums, LED masks)
+  runtimecfg/      runtime configuration, env parsing, control-file polling
+  watch/           latest-value cell with change notification
+```
 
-**When to use it:** Read this first! It has the big picture.
+### `cmd/moza-rpm` - Bridge Entry Point
+The executable that runs the bridge:
+- Initialization: set up logging, load config, open the serial port
+- Brake goroutine: reads and logs brake samples
+- Wheel goroutine: owns the serial port, reacts to RPM and control updates
+- Main goroutine: reads RPM from shared memory and publishes the LED percentage
 
-### `src/main.rs` - Binary Entry Point
-The executable that runs the bridge. Contains:
-- Initialization code: set up logging, load config, open serial port
-- Spawn telemetry reading tasks (brake and RPM)
-- Main event loop: listen for telemetry updates and send to wheel
-- Status GUI launcher
+### `internal/lmu` - LMU Shared Memory Reader
+- `config.go`: the magic numbers - where RPM and brake data live in LMU's memory block
+  - `EngineRPMOffset = 0x164`, `EngineMaxRPMOffset = 0x214`
+  - `BrakePercentOffset = 0x18c` (primary), `BrakePercentFallbackOffset = 0x1a4`
+  - `TelemInfoSize = 1888`: size of one vehicle's record
+- `lmu.go`: `SharedMemory` decodes values from a byte slice laid out like the LMU block
+  - `ReadPlayerRPM()`, `ReadPlayerBrakePercent()`
+  - `NormalizeSimetryBrakePercent(value)`: converts a raw brake float to 0-100
+  - slot selection tries the reported player slot, then a sticky preferred slot, then every active slot, because player metadata is transient while sessions start
+- `connect_windows.go`: `Connect()` opens `LMU_Data` / `Global\LMU_Data` with `OpenFileMappingW` and `MapViewOfFile`
+- `connect_other.go`: a stub so the package builds and its decoding logic is testable on Linux
 
-**Rust pattern:** By separating library code from the binary, you can:
-- Write tests that use just the library
-- Reuse modules in other binaries (e.g., `lmu_dump`, `brake_monitor`)
-- Keep concerns separate
+Reads are bounds-checked: a read outside the mapped region returns NaN rather than faulting.
 
-### `src/lmu.rs` - LMU Shared Memory Reader
-Reads telemetry data from Le Mans Ultimate's memory-mapped file using Windows APIs.
+### `internal/moza` - Moza Serial Communication
+- `Serial`: wraps the open port (`Open()` uses `COM1` at 115200 baud)
+  - `SendRPMTelemetryCommand()`: builds the LED bitmask packet
+  - `UpdateRPMTelemetry()`: same, plus the flashing effect above 95%
+  - `SendRPMColorConfiguration()`, `RefreshButtonColors()`, `Initialize()`
+- `RPMMaskTemplate`, `RPMColorPayload*`, `BtnColorPayload*`: packet templates (copied before use, never mutated)
+- `Port` is a small interface, so tests drive `Serial` with a fake port instead of hardware
 
-**Key types:**
-- `LmuSharedMemory`: Wraps the shared memory handle and provides methods to read data
-  - `connect()`: Opens the LMU_Data memory mapping
-  - `read_player_rpm()`: Extracts current engine RPM
-  - `read_player_max_rpm()`: Gets maximum engine RPM
-  - `read_player_brake_percent()`: Reads brake pedal percentage
+### `internal/runtimecfg` - Configuration & Control
+- `Control`: current settings (`RPMScale`, `Brightness`, `FillStartPercent`, `FillEndPercent`, and the color/idle switches)
+- `ControlFile`: polls `config/moza-rpm-control.env` for changes
+- `MinXxx` / `MaxXxx` / `DefaultXxx` constants keep values in a safe range
+- `ReadEnvF32`, `ReadEnvU64Ms`, `EnvFlag`, `ClampF32`: environment helpers
 
-**Key functions:**
-- `normalize_simetry_brake_percent(value)`: Converts raw brake value (f64) to a valid percentage (0-100)
-
-**Why it exists separately:**
-- Encapsulates all Windows API complexity (handle management, memory mapping)
-- Makes it easy to mock for testing
-- Keeps raw memory access in one place
-
-### `src/lmu_config.rs` - Shared Memory Layout Constants
-Defines all the magic numbers: where to find RPM and brake data in LMU's memory block.
-
-**Key constants:**
-- `LMU_ENGINE_RPM_OFFSET = 0x164`: Where RPM is stored (relative to vehicle record)
-- `LMU_BRAKE_PERCENT_OFFSET = 0x1a4`: Where brake input is stored
-- `LMU_TELEM_INFO_SIZE = 1888`: Size of one vehicle's data
-
-**Why separate:**
-- Easy to update if LMU's structure changes
-- Clear documentation of the memory layout
-- Single source of truth for magic offsets
-
-### `src/moza.rs` - Moza Serial Communication
-Sends commands to the Moza wheel over the serial port.
-
-**Key types:**
-- `MozaSerial`: Wraps the open serial port and handles communication
-  - `send_rpm_telemetry_command()`: Updates RPM LEDs based on current RPM %
-  - `send_color_payload()`: Configures LED colors
-  - `initialize()`: Sets up the wheel on startup
-
-**Key constants:**
-- `RPM_MASK_TEMPLATE`: The binary packet format for LED updates
-- `RPM_COLOR_PAYLOAD_*`: Pre-built color configuration packets
-- `LED_FLASH_THRESHOLD = 95`: RPM % at which LEDs start flashing
-
-**Why it exists separately:**
-- Encapsulates serial protocol details (checksums, packet structure)
-- Could be tested without real hardware by mocking the serial port
-- Easy to swap serial implementation if needed
-
-### `src/runtime.rs` - Configuration & Control
-Manages runtime configuration that can change while the bridge is running.
-
-**Key types:**
-- `RuntimeControl`: A struct holding current settings
-  ```rust
-  pub struct RuntimeControl {
-      pub rpm_scale: f32,           // Multiplier: 0.6 to 1.4
-      pub brightness: f32,          // LED brightness: 0.1 to 1.0
-      pub fill_start_percent: f32,  // RPM % at first LED: 40 to 80
-      pub fill_end_percent: f32,    // RPM % when full: 85 to 95
-      // ... more fields
-  }
-  ```
-- `RuntimeControlFile`: Watches the `config/moza-rpm-control.env` file for changes
-
-**Key constants:**
-- `MIN_*` and `MAX_*`: Boundary values to prevent invalid configs
-- `DEFAULT_*`: Starting values if env vars aren't set
-
-**Key functions:**
-- `read_env_f32()`, `read_env_u64_ms()`: Parse environment variables with fallbacks
-- `clamp_f32()`: Ensure values stay within bounds
-
-**Why it exists separately:**
-- Configuration logic is complex enough to deserve its own module
-- Easy to test config validation
-- Keeps constants organized and well-documented
-
-### `src/lmu_dump.rs` - Utility Binary
-A separate binary that dumps raw memory values for debugging. Not part of the main bridge but uses shared library code.
-
-### `src/bin/brake_monitor.rs` - Utility Binary
-Another separate binary that monitors brake input in real-time.
+### `internal/watch` - Latest-Value Cell
+`watch.Watch[T]` holds the most recent value. `Send` never blocks; the consumer either selects on `Notify()` or checks `HasChanged()` and calls `Take()`.
 
 ## Data Flow
 
-Here's what happens from the time you start the bridge until an LED lights up:
-
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ 1. Startup (main.rs)                                        │
-│   - Load config from environment / config/secrets.json      │
-│   - Open serial port to Moza wheel                          │
-│   - Create watch channels for RPM, brake, control updates   │
+│ 1. Startup (cmd/moza-rpm)                                   │
+│   - Load config from environment / control file             │
+│   - Start brake goroutine                                   │
+│   - Open serial port to Moza wheel, initialize LEDs         │
+│   - Start wheel goroutine                                   │
 └─────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 2. Spawn Telemetry Tasks (main.rs)                          │
-│   - RPM task (spawn_blocking):                              │
-│     - Connect to LMU shared memory (lmu.rs)                 │
-│     - Loop: read RPM → normalize → send via channel         │
-│   - Brake task (spawn_blocking):                            │
-│     - Connect to LMU shared memory (lmu.rs)                 │
-│     - Loop: read brake → normalize → send via channel       │
+│ 2. RPM loop (main goroutine)                                │
+│   - Connect to LMU shared memory (internal/lmu)             │
+│   - Every 10ms: read RPM / max RPM                          │
+│   - Poll the control file; publish changed Control values   │
+│   - percent = clamp(100 * rpm / maxRPM * RPMScale)          │
+│   - Publish percent to the wheel goroutine                  │
 └─────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 3. Main Event Loop (main.rs, async task)                    │
-│   - Listen on watch channels                                │
-│   - When RPM updates:                                       │
-│     a. Read current RuntimeControl values                   │
-│     b. Apply rpm_scale (multiply RPM % by this factor)      │
-│     c. Calculate fill range (fill_start to fill_end)        │
-│     d. Determine which LEDs should be on                    │
+│ 3. Wheel goroutine                                          │
+│   - Wake on a new RPM percentage or after 100ms of silence  │
+│   - Apply Control changes (colors, button refresh)          │
+│   - Menu/idle: optional button color refresh                │
 └─────────────────────────────────────────────────────────────┘
                               ↓
 ┌─────────────────────────────────────────────────────────────┐
-│ 4. Build Serial Packet (moza.rs)                            │
-│   - Create RPM_MASK_TEMPLATE (base packet)                  │
-│   - Set bits for each LED that's on                         │
-│   - Calculate checksum                                      │
-│   - Populate packet (moza.rs)                               │
-└─────────────────────────────────────────────────────────────┘
-                              ↓
-┌─────────────────────────────────────────────────────────────┐
-│ 5. Send to Wheel (moza.rs)                                  │
-│   - Write packet to serial port                             │
-│   - Wheel receives and updates LEDs                         │
-│   - You see LEDs light up! ✨                               │
+│ 4. Build and send packet (internal/moza)                    │
+│   - Copy RPMMaskTemplate, set a bit per lit LED             │
+│   - Compute checksum, write to the serial port              │
+│   - The wheel updates its LEDs                              │
 └─────────────────────────────────────────────────────────────┘
 ```
 
 ## Concurrency Model
 
-This project uses **Tokio** (an async runtime for Rust) and **watch channels** for safe inter-task communication.
-
-### Why Async/Tokio?
-
-Reading from shared memory and serial ports can block (wait for data). Tokio lets us:
-- Run multiple tasks that appear to run in parallel
-- Not block the entire program while waiting for I/O
-- Use limited system resources efficiently
-
-### Task Layout
+The bridge uses plain goroutines and `internal/watch` cells instead of an async runtime.
 
 ```
-┌────────────────────────────────────────────────────────────────┐
-│                      Tokio Async Runtime                       │
-│                                                                │
-│  ┌──────────────────┐  ┌──────────────────┐  ┌───────────┐   │
-│  │ RPM Read Task    │  │ Brake Read Task  │  │ GUI Task  │   │
-│  │ (spawn_blocking) │  │ (spawn_blocking) │  │(spawned)  │   │
-│  │                  │  │                  │  │           │   │
-│  │ blocking I/O     │  │ blocking I/O     │  │ subprocess│   │
-│  └────────┬─────────┘  └────────┬─────────┘  └───────────┘   │
-│           │                     │                             │
-│           └─────────────────────┼──→ watch channel            │
-│                                 │                             │
-│  ┌────────────────────────────────────────────────────────┐  │
-│  │         Main Wheel Update Task (spawn)                 │  │
-│  │                                                        │  │
-│  │ Listen on RPM/Brake/Control channels                  │  │
-│  │ → Calculate LED pattern                               │  │
-│  │ → Build serial packet                                 │  │
-│  │ → Send to wheel                                       │  │
-│  └────────────────────────────────────────────────────────┘  │
-│                                                                │
-└────────────────────────────────────────────────────────────────┘
+  main goroutine (RPM loop) ──Send──▶ rpmPercent  ──Notify/Take──┐
+                            ──Send──▶ controlWatch ──Take────────┤
+                                                                  ▼
+  brake goroutine (independent; logs samples)              wheel goroutine
+                                                           (owns serial port)
 ```
 
-### Watch Channels
+- Each goroutine that reads shared memory calls `lmu.Connect()` itself. A `SharedMemory` keeps sticky-slot state and must not be shared between goroutines.
+- Only the wheel goroutine touches the serial port, so no locking is needed around it.
+- Serial write failures are fatal: the error is logged and the process exits, so the launcher's health check notices.
 
-A watch channel is like a bulletin board:
-- **Sender** (`tx`): Posts updates
-- **Receiver** (`rx`): Checks the board for latest value
-- **Benefit**: Sender doesn't wait for receiver, receiver only gets latest
+## Building and Testing
 
-```rust
-// Create a channel that broadcasts u8 values
-let (rpm_tx, mut rpm_rx) = watch::channel(0u8);
-
-// Task 1: Send updates
-tokio::task::spawn_blocking(move || {
-    loop {
-        let rpm = read_from_lmu();
-        let _ = rpm_tx.send(rpm);  // Send doesn't block
-    }
-});
-
-// Task 2: Receive updates
-tokio::spawn(async move {
-    loop {
-        // Wait for a change
-        if rpm_rx.changed().await.is_ok() {
-            let current_rpm = *rpm_rx.borrow();  // Get latest value
-            // React to the change
-        }
-    }
-});
+```bash
+go test ./...                                   # unit tests, run natively on Linux
+go vet ./... && GOOS=windows go vet ./...       # vet both platforms
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o moza-rpm.exe ./cmd/moza-rpm
 ```
 
-## Key Concepts
+No C toolchain is needed: the Windows build is pure Go (`golang.org/x/sys/windows` for shared memory and `go.bug.st/serial` for the port).
 
-### Memory Safety
-Rust's borrow checker ensures that:
-- Only one task can mutate a value at a time
-- Multiple tasks can read simultaneously
-- Watch channels handle this safely using reference counting
+`internal/lmu/connect_windows_test.go` creates a named mapping the way LMU does and checks `Connect()` against it. It only runs on Windows builds; run it under Wine with:
 
-### Blocking vs Async
-- **Blocking** (spawn_blocking): Can't do async operations, but can call sync APIs
-- **Async** (spawn): Can await on futures, but can't call blocking APIs
-
-The RPM/brake readers use `spawn_blocking` because they read from synchronous Windows APIs. The main update loop uses `spawn` because it awaits on channels.
-
-### Error Handling
-The project uses `Result` types and `?` operator for error propagation:
-
-```rust
-fn open_serial_port() -> Result<Box<dyn SerialPort>> {
-    let port = serialport::new("/dev/ttyACM0", 115200)
-        .open()?;  // ? unwraps or returns early
-    Ok(port)
-}
+```bash
+GOOS=windows GOARCH=amd64 go test -c -o lmu.test.exe ./internal/lmu
+wine lmu.test.exe -test.v
 ```
 
 ## Common Tasks
 
 ### Adding a New Telemetry Value
 
-Let's say you want to add throttle percentage:
+Say you want throttle percentage:
 
-1. **Define the offset** (`src/lmu_config.rs`):
-   ```rust
-   pub const LMU_THROTTLE_OFFSET: usize = 0x1ac;
+1. **Define the offset** (`internal/lmu/config.go`):
+   ```go
+   const ThrottleOffset = 0x184
    ```
 
-2. **Add a read method** (`src/lmu.rs`):
-   ```rust
-   pub fn read_throttle(&self) -> Option<f64> {
-       // Read f64 at offset + LMU_THROTTLE_OFFSET
+2. **Add a read method** (`internal/lmu/lmu.go`), reusing `readPlayerSlot` so slot selection behaves like RPM and brake:
+   ```go
+   func (s *SharedMemory) ReadPlayerThrottle() (float64, bool) {
+       return readPlayerSlot(s, func(base int) (float64, bool) {
+           v := s.ReadF64(base + ThrottleOffset)
+           return v, !math.IsNaN(v) && !math.IsInf(v, 0)
+       })
    }
    ```
 
-3. **Create a channel** (`src/main.rs`):
-   ```rust
-   let (throttle_tx, mut throttle_rx) = watch::channel(None::<f64>);
-   ```
+3. **Add a unit test** in `internal/lmu/lmu_test.go` using `NewFromBytes` and a fake block.
 
-4. **Spawn a reader task** (`src/main.rs`):
-   ```rust
-   tokio::task::spawn_blocking(move || {
-       loop {
-           if let Some(throttle) = shared_mem.read_throttle() {
-               let _ = throttle_tx.send(Some(throttle));
-           }
-       }
-   });
-   ```
-
-5. **Listen in main loop** (`src/main.rs`):
-   ```rust
-   if throttle_rx.changed().await.is_ok() {
-       let throttle = *throttle_rx.borrow();
-       // Use throttle value
-   }
-   ```
+4. **Publish it** from `cmd/moza-rpm/main.go`: create a `watch.New(...)`, start a goroutine that calls `lmu.Connect()` and `Send`s values, and select on its `Notify()` in the wheel goroutine.
 
 ### Debugging with Logs
 
-Enable debug output:
 ```bash
-MOZA_RPM_DEBUG=1 ./moza-rpm.exe
-```
-
-Check the logs:
-```bash
+MOZA_RPM_DEBUG=1 ./scripts/run-moza-rpm.sh
 tail -f logs/moza-rpm-debug.log
 ```
 
-The debug log includes:
-- Task lifecycle events (started, connected, disconnected)
-- Raw telemetry values
-- Serial packet checksums
-- Configuration changes
+The debug log includes connection events, raw telemetry values, and fatal errors.
 
 ## Next Steps
 
 - Read `README.md` for setup and usage
-- Run `cargo doc --open` to see full API documentation
-- Look at the binary definitions (`lmu_dump.rs`, `brake_monitor.rs`) for examples of using the library
-- Check `DEVELOPING.md` for development workflow
-
-Happy coding! 🚀
+- Run `go doc ./internal/lmu` (or any package) for API documentation
+- See `cmd/lmu_dump` and `cmd/brake_monitor` for examples of using `internal/lmu` directly
+- Check `DEVELOPING.md` for the development workflow

@@ -28,6 +28,7 @@ START_DELAY="${MOZA_BRIDGE_START_DELAY:-$BRIDGE_START_DELAY}"
 STATUS_GUI_ENABLED="${MOZA_STATUS_GUI:-1}"
 AUTO_SETUP_ON_LAUNCH="${MOZA_AUTO_SETUP:-1}"
 AUTO_RESET_ON_LAUNCH="${MOZA_AUTO_RESET_ON_LAUNCH:-1}"
+NO_BRIDGE="${MOZA_NO_BRIDGE:-0}"
 SETUP_RETRY_COUNT="${MOZA_SETUP_RETRY_COUNT:-8}"
 SETUP_RETRY_DELAY="${MOZA_SETUP_RETRY_DELAY:-2}"
 BRIDGE_CONNECT_TIMEOUT="${MOZA_BRIDGE_CONNECT_TIMEOUT:-45}"
@@ -270,7 +271,10 @@ wait_for_lmu_process_visible() {
 start_bridge_process() {
   BRIDGE_LOG_OFFSET=$(wc -c <"$LOG_FILE" 2>/dev/null || echo 0)
   BRIDGE_STATUS_OFFSET=$BRIDGE_LOG_OFFSET
-  setsid bash -c "sleep '$START_DELAY'; STEAM_APP_ID='$APP_ID' MOZA_FORCE_RPM_COLORS='$FORCE_RPM_COLORS_ON_BOOT' MOZA_FORCE_BUTTON_COLORS='$FORCE_BUTTON_COLORS_ON_BOOT' MOZA_MENU_FORCE_BUTTON_COLORS='$MENU_FORCE_BUTTON_COLORS_ON_IDLE' MOZA_IDLE_LED_WRITES='$IDLE_LED_WRITES' MOZA_ENABLE_BUTTON_COLOR_OVERRIDES='$ENABLE_BUTTON_COLOR_OVERRIDES' MOZA_RPM_SCALE='$RPM_SCALE_DEFAULT' MOZA_RPM_BRIGHTNESS='$RPM_BRIGHTNESS_DEFAULT' MOZA_RPM_FILL_START='$RPM_FILL_START_DEFAULT' MOZA_RPM_FILL_END='$RPM_FILL_END_DEFAULT' MOZA_CONTROL_FILE='$CONTROL_FILE' '$BRIDGE_SCRIPT' >>'$LOG_FILE' 2>&1" &
+  # Wait for the real game process (past the Easy Anti-Cheat bootstrap) before the delay starts;
+  # touching the prefix while EAC is still starting can kill the launch. The [L] bracket keeps
+  # pgrep from matching this command line itself.
+  setsid bash -c "for _ in \$(seq 1 300); do pgrep -f '[L]e Mans Ultimate\\.exe' >/dev/null && break; sleep 1; done; sleep '$START_DELAY'; ${GAME_PROTON_BIN:+PROTON_BIN='$GAME_PROTON_BIN'} STEAM_APP_ID='$APP_ID' MOZA_FORCE_RPM_COLORS='$FORCE_RPM_COLORS_ON_BOOT' MOZA_FORCE_BUTTON_COLORS='$FORCE_BUTTON_COLORS_ON_BOOT' MOZA_MENU_FORCE_BUTTON_COLORS='$MENU_FORCE_BUTTON_COLORS_ON_IDLE' MOZA_IDLE_LED_WRITES='$IDLE_LED_WRITES' MOZA_ENABLE_BUTTON_COLOR_OVERRIDES='$ENABLE_BUTTON_COLOR_OVERRIDES' MOZA_RPM_SCALE='$RPM_SCALE_DEFAULT' MOZA_RPM_BRIGHTNESS='$RPM_BRIGHTNESS_DEFAULT' MOZA_RPM_FILL_START='$RPM_FILL_START_DEFAULT' MOZA_RPM_FILL_END='$RPM_FILL_END_DEFAULT' MOZA_CONTROL_FILE='$CONTROL_FILE' '$BRIDGE_SCRIPT' >>'$LOG_FILE' 2>&1" &
   BRIDGE_PID=$!
   status_line "INFO" "Bridge process group started (PID $BRIDGE_PID)."
 }
@@ -412,8 +416,21 @@ main() {
   # Start the GUI after preflight steps so reset/setup activity cannot interfere with it.
   start_status_gui
 
-  status_line "INFO" "Bridge launch scheduled after ${START_DELAY}s."
-  start_bridge_process
+  if [ "$NO_BRIDGE" = "1" ]; then
+    status_line "WARN" "Bridge disabled (MOZA_NO_BRIDGE=1); launching LMU only."
+  else
+    # Run the bridge with the same Proton build the game uses; a different build in the same
+    # prefix can modify it and break Easy Anti-Cheat.
+    GAME_PROTON_BIN=""
+    for arg in "$@"; do
+      if [[ "$arg" == */proton ]]; then
+        GAME_PROTON_BIN="$arg"
+      fi
+    done
+    status_line "INFO" "Bridge Proton: ${GAME_PROTON_BIN:-<from secrets.json>}"
+    status_line "INFO" "Bridge launch scheduled after ${START_DELAY}s."
+    start_bridge_process
+  fi
 
   {
     echo "=== STEAM/PROTON ENV ==="

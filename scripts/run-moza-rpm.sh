@@ -14,26 +14,32 @@ source "$SCRIPT_DIR/read-secrets.sh" 2>/dev/null || {
 APP_ID="${STEAM_APP_ID:-$STEAM_APP_ID}"
 
 BINARY="$ROOT_DIR/moza-rpm.exe"
-LOCAL_SOURCE_DIR="$ROOT_DIR"
-FALLBACK_SOURCE_DIR="$ROOT_DIR/../moza-rpm"
 
+# The bridge is cross-compiled to a Windows executable so it can run inside the game's Proton prefix.
 needs_rebuild() {
-  local source_dir="$1"
-  local binary="$2"
+  local binary="$1"
 
   if [ ! -f "$binary" ]; then
     return 0
   fi
 
-  if [ -f "$source_dir/Cargo.toml" ] && [ "$source_dir/Cargo.toml" -nt "$binary" ]; then
+  if [ "$ROOT_DIR/go.mod" -nt "$binary" ] || [ "$ROOT_DIR/go.sum" -nt "$binary" ]; then
     return 0
   fi
 
-  if [ -d "$source_dir/src" ] && find "$source_dir/src" -type f -newer "$binary" | grep -q .; then
+  if find "$ROOT_DIR/cmd" "$ROOT_DIR/internal" -type f -name '*.go' -newer "$binary" | grep -q .; then
     return 0
   fi
 
   return 1
+}
+
+build_binary() {
+  if ! command -v go >/dev/null 2>&1; then
+    echo "Go toolchain not found; install it to build moza-rpm.exe." >&2
+    exit 3
+  fi
+  (cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BINARY" ./cmd/moza-rpm)
 }
 
 # Determine prefix path from Steam library paths
@@ -92,28 +98,8 @@ if [ -z "$PREFIX" ] || [ ! -d "$PREFIX" ]; then
   exit 2
 fi
 
-if [ -d "$LOCAL_SOURCE_DIR" ] && needs_rebuild "$LOCAL_SOURCE_DIR" "$BINARY"; then
-  cd "$LOCAL_SOURCE_DIR"
-  cargo build --release --target x86_64-pc-windows-gnu
-  cp target/x86_64-pc-windows-gnu/release/moza-rpm.exe "$BINARY"
-elif [ -d "$FALLBACK_SOURCE_DIR" ] && needs_rebuild "$FALLBACK_SOURCE_DIR" "$BINARY"; then
-  cd "$FALLBACK_SOURCE_DIR"
-  cargo build --release --target x86_64-pc-windows-gnu
-  cp target/x86_64-pc-windows-gnu/release/moza-rpm.exe "$BINARY"
-elif [ ! -f "$BINARY" ]; then
-  if [ -d "$LOCAL_SOURCE_DIR" ]; then
-    cd "$LOCAL_SOURCE_DIR"
-    cargo build --release --target x86_64-pc-windows-gnu
-    cp target/x86_64-pc-windows-gnu/release/moza-rpm.exe "$BINARY"
-  elif [ -d "$FALLBACK_SOURCE_DIR" ]; then
-    cd "$FALLBACK_SOURCE_DIR"
-    cargo build --release --target x86_64-pc-windows-gnu
-    cp target/x86_64-pc-windows-gnu/release/moza-rpm.exe "$BINARY"
-  else
-    echo "The compiled moza-rpm.exe was not found." >&2
-    echo "Expected bridge source at $LOCAL_SOURCE_DIR (preferred) or $FALLBACK_SOURCE_DIR." >&2
-    exit 3
-  fi
+if needs_rebuild "$BINARY"; then
+  build_binary
 fi
 
 PROTON_BIN="$(resolve_proton_bin)"
@@ -136,8 +122,9 @@ if [ -n "${PROTON_BIN:-}" ] && [ "$PROTON_CMD" = run ]; then
 fi
 
 STEAM_ROOT="${STEAM_LIBRARY_PATHS_ARRAY[0]}"
-STEAM_COMPAT_DATA_PATH="${STEAM_ROOT}/steamapps/compatdata/${APP_ID}"
-STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_ROOT}/steamapps"
+# Prefer the values Steam passed to the launcher so the bridge sees the prefix exactly as the game does.
+STEAM_COMPAT_DATA_PATH="${STEAM_COMPAT_DATA_PATH:-${STEAM_ROOT}/steamapps/compatdata/${APP_ID}}"
+STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-${STEAM_ROOT}/steamapps}"
 STEAM_APP_ID="$APP_ID"
 export STEAM_ROOT STEAM_COMPAT_DATA_PATH STEAM_COMPAT_CLIENT_INSTALL_PATH STEAM_APP_ID
 export WINE="$WINE_BIN" WINESERVER="$WINESERVER_BIN"

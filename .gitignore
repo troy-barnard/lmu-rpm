@@ -1,4 +1,6 @@
 # Build outputs
+build/
+# Legacy Rust build output (safe to delete)
 target/
 
 # Runtime logs

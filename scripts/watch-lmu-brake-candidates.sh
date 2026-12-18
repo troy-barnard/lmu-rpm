@@ -11,26 +11,31 @@ source "$SCRIPT_DIR/read-secrets.sh" 2>/dev/null || {
 
 APP_ID="${STEAM_APP_ID:-$STEAM_APP_ID}"
 BINARY="$ROOT_DIR/lmu-dump.exe"
-LOCAL_SOURCE_DIR="$ROOT_DIR"
-FALLBACK_SOURCE_DIR="$ROOT_DIR/../moza-rpm"
 
 needs_rebuild() {
-  local source_dir="$1"
-  local binary="$2"
+  local binary="$1"
 
   if [ ! -f "$binary" ]; then
     return 0
   fi
 
-  if [ -f "$source_dir/Cargo.toml" ] && [ "$source_dir/Cargo.toml" -nt "$binary" ]; then
+  if [ "$ROOT_DIR/go.mod" -nt "$binary" ] || [ "$ROOT_DIR/go.sum" -nt "$binary" ]; then
     return 0
   fi
 
-  if [ -d "$source_dir/src" ] && find "$source_dir/src" -type f -newer "$binary" | grep -q .; then
+  if find "$ROOT_DIR/cmd" "$ROOT_DIR/internal" -type f -name '*.go' -newer "$binary" | grep -q .; then
     return 0
   fi
 
   return 1
+}
+
+build_binary() {
+  if ! command -v go >/dev/null 2>&1; then
+    echo "Go toolchain not found; install it to build lmu-dump.exe." >&2
+    exit 3
+  fi
+  (cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BINARY" ./cmd/lmu_dump)
 }
 
 resolve_proton_bin() {
@@ -86,27 +91,8 @@ if [ -z "$PREFIX" ] || [ ! -d "$PREFIX" ]; then
   exit 2
 fi
 
-if [ -d "$LOCAL_SOURCE_DIR" ] && needs_rebuild "$LOCAL_SOURCE_DIR" "$BINARY"; then
-  cd "$LOCAL_SOURCE_DIR"
-  cargo build --release --target x86_64-pc-windows-gnu --bin lmu_dump
-  cp target/x86_64-pc-windows-gnu/release/lmu_dump.exe "$BINARY"
-elif [ -d "$FALLBACK_SOURCE_DIR" ] && needs_rebuild "$FALLBACK_SOURCE_DIR" "$BINARY"; then
-  cd "$FALLBACK_SOURCE_DIR"
-  cargo build --release --target x86_64-pc-windows-gnu --bin lmu_dump
-  cp target/x86_64-pc-windows-gnu/release/lmu_dump.exe "$BINARY"
-elif [ ! -f "$BINARY" ]; then
-  if [ -d "$LOCAL_SOURCE_DIR" ]; then
-    cd "$LOCAL_SOURCE_DIR"
-    cargo build --release --target x86_64-pc-windows-gnu --bin lmu_dump
-    cp target/x86_64-pc-windows-gnu/release/lmu_dump.exe "$BINARY"
-  elif [ -d "$FALLBACK_SOURCE_DIR" ]; then
-    cd "$FALLBACK_SOURCE_DIR"
-    cargo build --release --target x86_64-pc-windows-gnu --bin lmu_dump
-    cp target/x86_64-pc-windows-gnu/release/lmu_dump.exe "$BINARY"
-  else
-    echo "The compiled lmu_dump.exe was not found." >&2
-    exit 3
-  fi
+if needs_rebuild "$BINARY"; then
+  build_binary
 fi
 
 PROTON_BIN="$(resolve_proton_bin)"

@@ -17,7 +17,7 @@ Optional external upstream mirror (not required for runtime):
 
 Practical rule:
 
-- For this project, edit Rust bridge logic in `src/main.rs`.
+- For this project, edit Go bridge logic under `cmd/moza-rpm/` and `internal/`.
 - Edit startup/runtime behavior in `scripts/` directory.
 
 ## 2. Configuration management (secrets.json)
@@ -74,9 +74,14 @@ Data path:
 
 Key files:
 
-- `src/main.rs`
-  - LMU shared-memory reader offsets and map names.
-  - LED threshold mapping and initialization behavior.
+- `cmd/moza-rpm/main.go`
+  - Startup, goroutine wiring, RPM-to-LED percentage mapping.
+- `internal/lmu/`
+  - LMU shared-memory reader, offsets and map names.
+- `internal/moza/`
+  - Serial protocol, LED masks, color payloads, flashing.
+- `internal/runtimecfg/`
+  - Runtime configuration, env parsing, control-file polling.
 - `scripts/setup-moza-rpm.sh`
   - COM1 mapping in the LMU prefix.
 - `scripts/run-moza-rpm.sh`
@@ -88,8 +93,12 @@ Key files:
 
 Build and deploy manually:
 
-1. cargo build --release --target x86_64-pc-windows-gnu
-2. cp target/x86_64-pc-windows-gnu/release/moza-rpm.exe ./moza-rpm.exe
+1. GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o moza-rpm.exe ./cmd/moza-rpm
+
+Run the unit tests (they run natively on Linux):
+
+1. go test ./...
+2. go vet ./... && GOOS=windows go vet ./...
 
 Run bridge manually:
 
@@ -198,7 +207,7 @@ Recommended setup:
 
 Typical commit flow:
 
-1. git add docs/ scripts src/ Cargo.toml Cargo.lock
+1. git add docs/ scripts/ cmd/ internal/ go.mod go.sum
 2. git commit -m "Update bridge and launcher"
 3. git push -u origin main
 
