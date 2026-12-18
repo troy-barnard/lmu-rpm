@@ -91,8 +91,11 @@ resolve_wineserver() {
 # files do not cause the usual first-launch failure.
 echo "[reset-runtime] Stopping stale LMU and bridge processes for app ${APP_ID}..."
 
-# Stop known bridge and game-side processes. Avoid broad SteamLaunch matches that can hit the current wrapper.
-pkill -f "run-moza-rpm\.sh|moza-rpm\.exe|proton.*moza-rpm|Le Mans Ultimate\.exe|LeMansUltimate\.exe|start_protected_game\.exe" >/dev/null 2>&1 || true
+# Stop stale bridge processes only. Do NOT match start_protected_game.exe here: with pkill -f it
+# also matches the Steam wrapper/reaper/launcher command lines (they carry the game path as an
+# argument) and would kill the very launch chain that is running this script.
+# Stale game processes are released by the wineserver kill below.
+pkill -f "run-moza-rpm\.sh|moza-rpm\.exe|proton.*moza-rpm" >/dev/null 2>&1 || true
 
 # Kill wineserver for the LMU prefix to fully release locks after a previous failed launch.
 PREFIX="$(resolve_prefix)"

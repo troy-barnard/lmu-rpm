@@ -193,10 +193,23 @@ cleanup() {
     status_line "INFO" "Bridge process group stopped."
   fi
 
+  # Proton/wine children can detach from the bridge process group; they would keep the
+  # wineserver (and therefore Steam's "running" state) alive after LMU exits.
+  pkill -TERM -f 'moza-rpm\.exe' >/dev/null 2>&1 || true
+  sleep 1
+  pkill -KILL -f 'moza-rpm\.exe' >/dev/null 2>&1 || true
+
   # The GUI was launched with setsid (separate session), so kill by pattern instead.
   pkill -f "python3.*status-gui.py" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT INT TERM
+GAME_PID=""
+forward_signal() {
+  if [ -n "$GAME_PID" ] && kill -0 "$GAME_PID" 2>/dev/null; then
+    kill -TERM "$GAME_PID" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap forward_signal INT TERM
 
 stop_bridge_process_group() {
   if [ -n "$BRIDGE_PID" ] && kill -0 "$BRIDGE_PID" 2>/dev/null; then
@@ -206,10 +219,26 @@ stop_bridge_process_group() {
   fi
 }
 
+# Last-resort shutdown of the game's Proton prefix when helpers keep wineserver alive.
+# Derives the Proton install and prefix from the Steam launch command and environment.
+stop_prefix_wineserver() {
+  local arg proton_bin="" wineserver_bin
+  for arg in "$@"; do
+    if [[ "$arg" == */proton ]]; then
+      proton_bin="$arg"
+    fi
+  done
+  [ -n "$proton_bin" ] && [ -n "${STEAM_COMPAT_DATA_PATH:-}" ] || return 0
+
+  wineserver_bin="$(dirname "$proton_bin")/files/bin/wineserver"
+  [ -x "$wineserver_bin" ] || return 0
+  WINEPREFIX="$STEAM_COMPAT_DATA_PATH/pfx" "$wineserver_bin" -k >/dev/null 2>&1 || true
+}
+
 # Returns success once the LMU Windows process is visible inside the Proton prefix.
 # This is the startup gate that prevents the bridge from racing the game process.
 is_lmu_process_visible() {
-  pgrep -f "Le Mans Ultimate\\.exe|LeMansUltimate\\.exe" >/dev/null 2>&1
+  pgrep -f "Le Mans Ultimate\\.exe|LeMansUltimate\\.exe|start_protected_game" >/dev/null 2>&1
 }
 
 # Wait until LMU is visible, but stop after a bounded timeout so launcher startup
@@ -219,7 +248,13 @@ wait_for_lmu_process_visible() {
   local elapsed=0
 
   while ! is_lmu_process_visible; do
+    if [ $((elapsed % 5)) -eq 0 ]; then
+      status_line "DEBUG" "Still waiting for LMU process (${elapsed}s of ${timeout_seconds}s)..."
+      ps aux | grep -E "steam|proton|reaper" | grep -v grep >> "$LOG_FILE" || true
+    fi
+    
     if [ "$timeout_seconds" -gt 0 ] && [ "$elapsed" -ge "$timeout_seconds" ]; then
+      status_line "ERROR" "LMU process did not appear within ${timeout_seconds}s"
       return 1
     fi
     sleep 1
@@ -319,6 +354,17 @@ main() {
     exit 1
   fi
 
+  # Log the exact arguments we received for debugging
+  {
+    echo "=== LAUNCHER DEBUG INFO ==="
+    echo "Number of arguments: $#"
+    for i in $(seq 1 $#); do
+      arg="${!i}"
+      echo "Arg $i length=${#arg}: [$arg]"
+    done
+    echo "=== END DEBUG INFO ==="
+  } >> "$LOG_FILE"
+
   # Reset the status log before any launcher activity so the user sees a clean, ordered
   # startup sequence when LMU and the bridge are launched together from Steam.
   : >"$STATUS_LOG_FILE"
@@ -366,56 +412,66 @@ main() {
   # Start the GUI after preflight steps so reset/setup activity cannot interfere with it.
   start_status_gui
 
-  "$@" &
-  GAME_PID=$!
-  status_line "INFO" "LMU process started (PID $GAME_PID)."
-  status_line "INFO" "Waiting for the LMU Windows process to become visible before starting the bridge."
-  if ! wait_for_lmu_process_visible $((START_DELAY + 15)); then
-    status_line "WARN" "LMU process did not appear within ${START_DELAY}s of launch; continuing with bridge startup anyway."
-  fi
-
   status_line "INFO" "Bridge launch scheduled after ${START_DELAY}s."
   start_bridge_process
 
-  if ! wait_for_bridge_connection && [ "$BRIDGE_RESTART_ON_CONNECT_FAIL" = "1" ]; then
-    status_line "WARN" "Restarting bridge once after connection failure."
-    stop_bridge_process_group
-    start_bridge_process
-    if ! wait_for_bridge_connection; then
-      status_line "ERROR" "Bridge did not establish telemetry connection after restart."
-    fi
+  {
+    echo "=== STEAM/PROTON ENV ==="
+    env | grep -Ei 'steam|proton|app|compat' || true
+    echo "=== END STEAM/PROTON ENV ==="
+  } >>"$LOG_FILE" 2>&1
+
+  status_line "INFO" "About to launch LMU with Steam wrapper..."
+  if [ "$#" -eq 0 ]; then
+    status_line "ERROR" "No LMU launch command was provided; expected Steam %command% payload."
+    exit 1
   fi
 
-  seen_lmu_process=0
-  missing_count=0
-  reported_waiting_for_lmu=0
+  # Guard against manual debug invocations that pass a bare option instead of a real
+  # executable path. Steam's real %command% starts with the wrapper executable path.
+  if [[ "${1:-}" == -* ]] && [[ "${1:-}" != /* ]]; then
+    status_line "ERROR" "LMU launch command does not begin with a real executable path: ${1:-<missing>}."
+    exit 2
+  fi
 
+  # Run the real Steam wrapper as a child (not exec) so this launcher survives until LMU
+  # exits and the EXIT trap can stop the bridge; otherwise the bridge keeps the Proton
+  # wineserver alive and Steam reports the game as still running.
+  "$@" >>"$LOG_FILE" 2>&1 &
+  GAME_PID=$!
+
+  # Proton's wrapper only exits once the prefix's wineserver exits, and wineserver stays
+  # alive while moza-rpm.exe is running in the same prefix. So the bridge must be stopped
+  # as soon as the LMU game process itself is gone, not when the wrapper exits.
+  local seen_lmu=0 gone_ticks=0 grace_ticks=0
   while kill -0 "$GAME_PID" 2>/dev/null; do
-    pump_bridge_status_from_log
-
-    if is_lmu_process_visible; then
-      if [ "$seen_lmu_process" -eq 0 ]; then
-        status_line "SUCCESS" "LMU Windows process detected in Proton."
-      fi
-      seen_lmu_process=1
-      missing_count=0
-    elif [ "$seen_lmu_process" -eq 1 ]; then
-      missing_count=$((missing_count + 1))
-      status_line "WARN" "LMU process temporarily missing (${missing_count}/2)."
-      if [ "$missing_count" -ge 2 ]; then
-        status_line "ERROR" "LMU process disappeared; stopping bridge."
-        cleanup
-        break
-      fi
-    elif [ "$reported_waiting_for_lmu" -eq 0 ]; then
-      status_line "INFO" "Waiting for LMU Windows process to appear..."
-      reported_waiting_for_lmu=1
+    if pgrep -f 'Le Mans Ultimate\.exe|LeMansUltimate\.exe' >/dev/null 2>&1; then
+      seen_lmu=1
+      gone_ticks=0
+    elif [ "$seen_lmu" -eq 1 ]; then
+      gone_ticks=$((gone_ticks + 1))
     fi
-    sleep 2
+
+    if [ "$gone_ticks" -ge 3 ]; then
+      if [ "$gone_ticks" -eq 3 ]; then
+        status_line "INFO" "LMU game process exited; stopping bridge so Proton can shut down."
+        stop_bridge_process_group
+        pkill -TERM -f 'moza-rpm\.exe' >/dev/null 2>&1 || true
+      fi
+      grace_ticks=$((grace_ticks + 1))
+      if [ "$grace_ticks" -ge 15 ] && [ $((grace_ticks % 15)) -eq 0 ]; then
+        status_line "WARN" "Proton still running after LMU exit; killing prefix wineserver."
+        stop_prefix_wineserver "$@"
+      fi
+      gone_ticks=$((gone_ticks + 1))
+    fi
+    sleep 1
   done
 
-  wait "$GAME_PID"
-  status_line "INFO" "LMU process exited."
+  local game_status=0
+  wait "$GAME_PID" || game_status=$?
+  status_line "INFO" "LMU has exited (status $game_status)."
+  exit "$game_status"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
