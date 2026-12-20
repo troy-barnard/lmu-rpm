@@ -1,4 +1,4 @@
-// Command lmu_dump watches one or more float32 offsets in LMU's shared memory and prints them
+// Command lmu-dump watches one or more float32 offsets in LMU's shared memory and prints them
 // as they change. It is used to discover which offset moves when you press the brake pedal.
 //
 // Offsets come from (first match wins):
@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"moza-rpm/internal/lmu"
+	"github.com/troy-barnard/lmu-rpm/internal/lmu"
 )
 
 // parseOffset parses a hex value (with or without a 0x prefix), falling back to decimal.

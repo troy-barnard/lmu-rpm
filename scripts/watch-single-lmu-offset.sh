@@ -10,7 +10,7 @@ source "$SCRIPT_DIR/read-secrets.sh" 2>/dev/null || {
 }
 
 APP_ID="${STEAM_APP_ID:-$STEAM_APP_ID}"
-BINARY="$ROOT_DIR/lmu-dump.exe"
+BINARY="$ROOT_DIR/build/lmu-dump.exe"
 TARGET_OFFSET="${1:-0x01f960}"
 
 needs_rebuild() {
@@ -36,7 +36,8 @@ build_binary() {
     echo "Go toolchain not found; install it to build lmu-dump.exe." >&2
     exit 3
   fi
-  (cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BINARY" ./cmd/lmu_dump)
+  mkdir -p "$ROOT_DIR/build"
+  (cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BINARY" ./cmd/lmu-dump)
 }
 
 resolve_proton_bin() {

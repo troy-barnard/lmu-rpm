@@ -1,10 +1,10 @@
 # Build outputs
 build/
-# Legacy Rust build output (safe to delete)
-target/
+*.exe
 
 # Runtime logs
 logs/
+*.log
 
 # Runtime state and local config
 config/moza-rpm-control.env

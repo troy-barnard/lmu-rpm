@@ -21,8 +21,11 @@ if ! command -v jq &> /dev/null; then
   exit 1
 fi
 
-# Export configuration as environment variables
-export STEAM_APP_ID=$(jq -r '.steam.app_id' "$SECRETS_FILE")
+# Export configuration as environment variables. An app ID already set by the caller
+# (STEAM_APP_ID) or by Steam itself (SteamAppId) wins over secrets.json, so the same scripts
+# work for every game launched from Steam.
+SECRETS_APP_ID=$(jq -r '.steam.app_id' "$SECRETS_FILE")
+export STEAM_APP_ID="${STEAM_APP_ID:-${SteamAppId:-$SECRETS_APP_ID}}"
 export STEAM_LIBRARY_PATHS=$(jq -r '.steam.library_paths[]' "$SECRETS_FILE")
 export PROTON_INSTALL_PATHS=$(jq -r '.proton.install_paths[]' "$SECRETS_FILE")
 export WHEEL_SERIAL_DEVICE=$(jq -r '.wheel.serial_device' "$SECRETS_FILE")

@@ -1,4 +1,4 @@
-// Command brake_monitor is a real-time brake telemetry monitor for validating LMU shared
+// Command brake-monitor is a real-time brake telemetry monitor for validating LMU shared
 // memory offsets.
 //
 // It scans all candidate brake offsets in the first vehicle record and shows which ones change
@@ -15,7 +15,7 @@ import (
 	"os"
 	"time"
 
-	"moza-rpm/internal/lmu"
+	"github.com/troy-barnard/lmu-rpm/internal/lmu"
 )
 
 // candidateOffsets are the offsets scanned, focusing on driver input fields in TelemInfoV01.

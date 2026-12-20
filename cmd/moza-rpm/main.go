@@ -43,10 +43,11 @@ import (
 	"sync"
 	"time"
 
-	"moza-rpm/internal/lmu"
-	"moza-rpm/internal/moza"
-	"moza-rpm/internal/runtimecfg"
-	"moza-rpm/internal/watch"
+	"github.com/troy-barnard/lmu-rpm/internal/lmu"
+	"github.com/troy-barnard/lmu-rpm/internal/moza"
+	"github.com/troy-barnard/lmu-rpm/internal/runtimecfg"
+	"github.com/troy-barnard/lmu-rpm/internal/telemetry"
+	"github.com/troy-barnard/lmu-rpm/internal/watch"
 )
 
 // debugLog appends lines to a file. A nil *debugLog discards everything, which is how logging
@@ -84,11 +85,14 @@ func fatal(log *debugLog, msg string, err error) {
 }
 
 func main() {
-	for _, arg := range os.Args[1:] {
-		if arg == "acevo" {
-			fmt.Fprintln(os.Stderr, "the acevo mode was removed in the Go port (it depended on the Rust simetry crate)")
-			os.Exit(2)
-		}
+	gameName := os.Getenv("MOZA_GAME")
+	if len(os.Args) > 1 {
+		gameName = os.Args[1]
+	}
+	game, err := telemetry.ParseGame(gameName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 
 	debug := runtimecfg.EnvFlag("MOZA_RPM_DEBUG")
@@ -115,7 +119,7 @@ func main() {
 	rpmPercent := watch.New(uint8(0))
 	controlWatch := watch.New(control)
 
-	go runBrakeTelemetry(brakeLogger, sampleLogInterval)
+	go runBrakeTelemetry(game, brakeLogger, sampleLogInterval)
 
 	wheel, err := moza.Open()
 	if err != nil {
@@ -127,30 +131,31 @@ func main() {
 
 	go runWheel(wheel, rpmPercent, controlWatch, debugLogger)
 
-	runRPMTelemetry(debug, debugLogger, sampleLogInterval, controlFile, defaultControl, control, controlWatch, rpmPercent)
+	runRPMTelemetry(game, debug, debugLogger, sampleLogInterval, controlFile, defaultControl, control, controlWatch, rpmPercent)
 }
 
 // runBrakeTelemetry polls the brake pedal and logs samples. The value is not forwarded to the
 // wheel; it feeds the brake overlay through the status log.
-func runBrakeTelemetry(log *debugLog, sampleLogInterval time.Duration) {
+func runBrakeTelemetry(game telemetry.Game, log *debugLog, sampleLogInterval time.Duration) {
 	var lastLogged *uint8
 	lastSampleLog := time.Now().Add(-sampleLogInterval)
+	name := game.DisplayName()
 
-	fmt.Println("Brake telemetry task started (LMU shared memory path)")
-	log.logf("Brake telemetry task started (LMU shared memory path)")
+	fmt.Printf("Brake telemetry task started (%s shared memory path)\n", name)
+	log.logf("Brake telemetry task started (%s shared memory path)", name)
 
 	for {
-		shared, err := lmu.Connect()
+		shared, err := telemetry.Connect(game)
 		if err != nil {
-			log.logf("Brake telemetry: LMU shared memory not found")
+			log.logf("Brake telemetry: %s shared memory not found", name)
 			time.Sleep(time.Second)
 			continue
 		}
 
-		fmt.Println("Brake telemetry: connected to LMU shared memory")
-		log.logf("Brake telemetry: connected to LMU shared memory")
+		fmt.Printf("Brake telemetry: connected to %s shared memory\n", name)
+		log.logf("Brake telemetry: connected to %s shared memory", name)
 		for {
-			if brakeRaw, ok := shared.ReadPlayerBrakePercent(); ok {
+			if brakeRaw, ok := shared.ReadBrakePercent(); ok {
 				log.logf("[RAW] brake value: %v", brakeRaw)
 
 				// Out-of-range values are treated as zero.
@@ -221,6 +226,7 @@ func runWheel(wheel *moza.Serial, rpmPercent *watch.Watch[uint8], controlWatch *
 // runRPMTelemetry reads RPM from LMU shared memory, converts it to an LED fill percentage and
 // publishes it for the wheel goroutine. It never returns.
 func runRPMTelemetry(
+	game telemetry.Game,
 	debug bool,
 	log *debugLog,
 	sampleLogInterval time.Duration,
@@ -233,22 +239,24 @@ func runRPMTelemetry(
 	lastSampleLog := time.Now().Add(-sampleLogInterval)
 	var lastLogged *uint8
 
-	for {
-		fmt.Println("Starting connection to LMU native shared memory...")
-		log.logf("Starting connection to LMU native shared memory...")
+	name := game.DisplayName()
 
-		shared, err := lmu.Connect()
+	for {
+		fmt.Printf("Starting connection to %s native shared memory...\n", name)
+		log.logf("Starting connection to %s native shared memory...", name)
+
+		shared, err := telemetry.Connect(game)
 		if err != nil {
-			log.logf("LMU native shared memory not found.")
-			log.logf("Tip: ensure LMU is running and you are in-session/on-track.")
+			log.logf("%s native shared memory not found: %v", name, err)
+			log.logf("Tip: ensure %s is running and you are in-session/on-track.", name)
 			time.Sleep(time.Second)
 			continue
 		}
 
 		fmt.Println("Connected!")
-		log.logf("Connected to LMU native shared memory!")
+		log.logf("Connected to %s native shared memory!", name)
 		for {
-			if rpm, maxRPM, ok := shared.ReadPlayerRPM(); ok {
+			if rpm, maxRPM, ok := shared.ReadRPM(); ok {
 				if updated, ok := controlFile.Poll(defaultControl); ok {
 					control = updated
 					controlWatch.Send(control)

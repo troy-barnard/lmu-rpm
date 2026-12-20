@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"moza-rpm/internal/runtimecfg"
+	"github.com/troy-barnard/lmu-rpm/internal/runtimecfg"
 )
 
 type fakePort struct{ written [][]byte }

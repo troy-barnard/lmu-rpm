@@ -1,4 +1,4 @@
-module moza-rpm
+module github.com/troy-barnard/lmu-rpm
 
 go 1.26.0
 

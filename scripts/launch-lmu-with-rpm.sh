@@ -29,6 +29,22 @@ STATUS_GUI_ENABLED="${MOZA_STATUS_GUI:-1}"
 AUTO_SETUP_ON_LAUNCH="${MOZA_AUTO_SETUP:-1}"
 AUTO_RESET_ON_LAUNCH="${MOZA_AUTO_RESET_ON_LAUNCH:-1}"
 NO_BRIDGE="${MOZA_NO_BRIDGE:-0}"
+# Game to bridge: lmu, ac or acevo. Defaults to the game matching the Steam app ID that Steam
+# passes in (SteamAppId); MOZA_GAME overrides it.
+case "$APP_ID" in
+  244210)  DETECTED_GAME=ac ;;
+  3058630) DETECTED_GAME=acevo ;;
+  *)       DETECTED_GAME=lmu ;;
+esac
+GAME="${MOZA_GAME:-$DETECTED_GAME}"
+# Match the game's Windows process only: wine command lines use backslash paths, while the
+# Steam/Proton wrapper args (including this launcher's) use forward slashes and would match
+# forever, preventing the exit watcher from ever seeing the game as gone.
+case "$GAME" in
+  ac)    GAME_PROCESS_REGEX='[\\]acs\.exe' ;;
+  acevo) GAME_PROCESS_REGEX='[\\]AssettoCorsaEVO\.exe' ;;
+  *)     GAME=lmu; GAME_PROCESS_REGEX='[\\](Le Mans Ultimate|LeMansUltimate)\.exe' ;;
+esac
 SETUP_RETRY_COUNT="${MOZA_SETUP_RETRY_COUNT:-8}"
 SETUP_RETRY_DELAY="${MOZA_SETUP_RETRY_DELAY:-2}"
 BRIDGE_CONNECT_TIMEOUT="${MOZA_BRIDGE_CONNECT_TIMEOUT:-45}"
@@ -274,7 +290,7 @@ start_bridge_process() {
   # Wait for the real game process (past the Easy Anti-Cheat bootstrap) before the delay starts;
   # touching the prefix while EAC is still starting can kill the launch. The [L] bracket keeps
   # pgrep from matching this command line itself.
-  setsid bash -c "for _ in \$(seq 1 300); do pgrep -f '[L]e Mans Ultimate\\.exe' >/dev/null && break; sleep 1; done; sleep '$START_DELAY'; ${GAME_PROTON_BIN:+PROTON_BIN='$GAME_PROTON_BIN'} STEAM_APP_ID='$APP_ID' MOZA_FORCE_RPM_COLORS='$FORCE_RPM_COLORS_ON_BOOT' MOZA_FORCE_BUTTON_COLORS='$FORCE_BUTTON_COLORS_ON_BOOT' MOZA_MENU_FORCE_BUTTON_COLORS='$MENU_FORCE_BUTTON_COLORS_ON_IDLE' MOZA_IDLE_LED_WRITES='$IDLE_LED_WRITES' MOZA_ENABLE_BUTTON_COLOR_OVERRIDES='$ENABLE_BUTTON_COLOR_OVERRIDES' MOZA_RPM_SCALE='$RPM_SCALE_DEFAULT' MOZA_RPM_BRIGHTNESS='$RPM_BRIGHTNESS_DEFAULT' MOZA_RPM_FILL_START='$RPM_FILL_START_DEFAULT' MOZA_RPM_FILL_END='$RPM_FILL_END_DEFAULT' MOZA_CONTROL_FILE='$CONTROL_FILE' '$BRIDGE_SCRIPT' >>'$LOG_FILE' 2>&1" &
+  setsid bash -c "for _ in \$(seq 1 300); do pgrep -f '$GAME_PROCESS_REGEX' >/dev/null && break; sleep 1; done; sleep '$START_DELAY'; ${GAME_PROTON_BIN:+PROTON_BIN='$GAME_PROTON_BIN'} MOZA_GAME='$GAME' STEAM_APP_ID='$APP_ID' MOZA_FORCE_RPM_COLORS='$FORCE_RPM_COLORS_ON_BOOT' MOZA_FORCE_BUTTON_COLORS='$FORCE_BUTTON_COLORS_ON_BOOT' MOZA_MENU_FORCE_BUTTON_COLORS='$MENU_FORCE_BUTTON_COLORS_ON_IDLE' MOZA_IDLE_LED_WRITES='$IDLE_LED_WRITES' MOZA_ENABLE_BUTTON_COLOR_OVERRIDES='$ENABLE_BUTTON_COLOR_OVERRIDES' MOZA_RPM_SCALE='$RPM_SCALE_DEFAULT' MOZA_RPM_BRIGHTNESS='$RPM_BRIGHTNESS_DEFAULT' MOZA_RPM_FILL_START='$RPM_FILL_START_DEFAULT' MOZA_RPM_FILL_END='$RPM_FILL_END_DEFAULT' MOZA_CONTROL_FILE='$CONTROL_FILE' '$BRIDGE_SCRIPT' >>'$LOG_FILE' 2>&1" &
   BRIDGE_PID=$!
   status_line "INFO" "Bridge process group started (PID $BRIDGE_PID)."
 }
@@ -288,7 +304,7 @@ bridge_connected_since_start() {
   if [ "$REQUIRE_RPM_SAMPLE" = "1" ]; then
     tail -c +"$start_byte" "$LOG_FILE" 2>/dev/null | grep -Eq "RPM telemetry active\."
   else
-    tail -c +"$start_byte" "$LOG_FILE" 2>/dev/null | grep -Eq "Connected!|Connected to LMU native shared memory"
+    tail -c +"$start_byte" "$LOG_FILE" 2>/dev/null | grep -Eq "Connected!|Connected to .* native shared memory"
   fi
 }
 
@@ -462,7 +478,10 @@ main() {
   # as soon as the LMU game process itself is gone, not when the wrapper exits.
   local seen_lmu=0 gone_ticks=0 grace_ticks=0
   while kill -0 "$GAME_PID" 2>/dev/null; do
-    if pgrep -f 'Le Mans Ultimate\.exe|LeMansUltimate\.exe' >/dev/null 2>&1; then
+    if pgrep -f "$GAME_PROCESS_REGEX" >/dev/null 2>&1; then
+      if [ "$seen_lmu" -eq 0 ]; then
+        status_line "INFO" "Game process detected: $(pgrep -af "$GAME_PROCESS_REGEX" | head -n 1 | cut -c1-200)"
+      fi
       seen_lmu=1
       gone_ticks=0
     elif [ "$seen_lmu" -eq 1 ]; then
@@ -471,7 +490,7 @@ main() {
 
     if [ "$gone_ticks" -ge 3 ]; then
       if [ "$gone_ticks" -eq 3 ]; then
-        status_line "INFO" "LMU game process exited; stopping bridge so Proton can shut down."
+        status_line "INFO" "Game process exited; stopping bridge so Proton can shut down."
         stop_bridge_process_group
         pkill -TERM -f 'moza-rpm\.exe' >/dev/null 2>&1 || true
       fi

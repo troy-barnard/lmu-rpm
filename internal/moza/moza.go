@@ -42,7 +42,7 @@ import (
 
 	"go.bug.st/serial"
 
-	"moza-rpm/internal/runtimecfg"
+	"github.com/troy-barnard/lmu-rpm/internal/runtimecfg"
 )
 
 // RPMMaskTemplate is the base packet for Moza RPM LED bitmask updates.

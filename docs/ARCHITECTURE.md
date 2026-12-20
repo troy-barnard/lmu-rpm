@@ -36,8 +36,8 @@ The bridge is written in Go and cross-compiled to a Windows executable (`GOOS=wi
 ```
 cmd/
   moza-rpm/        main bridge executable
-  lmu_dump/        debug tool: watch raw float32 offsets in LMU shared memory
-  brake_monitor/   debug tool: scan candidate offsets for brake pedal activity
+  lmu-dump/        debug tool: watch raw float32 offsets in LMU shared memory
+  brake-monitor/   debug tool: scan candidate offsets for brake pedal activity
 internal/
   lmu/             LMU shared-memory reader (offsets, decoding, normalization)
   moza/            Moza serial protocol (packets, checksums, LED masks)
@@ -139,7 +139,7 @@ The bridge uses plain goroutines and `internal/watch` cells instead of an async 
 ```bash
 go test ./...                                   # unit tests, run natively on Linux
 go vet ./... && GOOS=windows go vet ./...       # vet both platforms
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o moza-rpm.exe ./cmd/moza-rpm
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/moza-rpm.exe ./cmd/moza-rpm
 ```
 
 No C toolchain is needed: the Windows build is pure Go (`golang.org/x/sys/windows` for shared memory and `go.bug.st/serial` for the port).
@@ -189,5 +189,5 @@ The debug log includes connection events, raw telemetry values, and fatal errors
 
 - Read `README.md` for setup and usage
 - Run `go doc ./internal/lmu` (or any package) for API documentation
-- See `cmd/lmu_dump` and `cmd/brake_monitor` for examples of using `internal/lmu` directly
+- See `cmd/lmu-dump` and `cmd/brake-monitor` for examples of using `internal/lmu` directly
 - Check `DEVELOPING.md` for the development workflow

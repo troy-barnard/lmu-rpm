@@ -46,12 +46,17 @@ Note: `jq` is required for parsing the `secrets.json` configuration file.
 ## 2. Build the bridge
 
 ```bash
-GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o moza-rpm.exe ./cmd/moza-rpm
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/moza-rpm.exe ./cmd/moza-rpm
 ```
 
-This produces `moza-rpm.exe` in the project root. `scripts/run-moza-rpm.sh` also rebuilds it automatically when the Go sources are newer than the executable.
+This produces `build/moza-rpm.exe` (also available as `make build`, which builds every command). `scripts/run-moza-rpm.sh` also rebuilds it automatically when the Go sources are newer than the executable.
 
-The previous `acevo` (Assetto Corsa Evo) mode from the Rust version was not carried over.
+### Other games
+
+Set `MOZA_GAME` to `lmu` (default), `ac` or `acevo` (or pass it as the first argument to `moza-rpm.exe`). For the launcher, also set `STEAM_APP_ID` to that game's app ID so the right Proton prefix is used.
+
+- `ac` (Assetto Corsa) uses the documented `acpmf_physics` / `acpmf_static` pages.
+- `acevo` (Assetto Corsa EVO) uses the `acevo_pmf_physics` page: RPM, gas and brake match AC's offsets, and max RPM is read from the physics page (offset 588). The offsets were found by dumping a live session with `cmd/ac-dump` (`MOZA_CMD=ac-dump scripts/run-moza-rpm.sh`). If a game update moves them, override with `MOZA_AC_PHYSICS_MAPPING`, `MOZA_AC_STATIC_MAPPING`, `MOZA_AC_RPM_OFFSET`, `MOZA_AC_BRAKE_OFFSET` and `MOZA_AC_MAXRPM_OFFSET` (decimal or `0x` hex).
 
 ## 3. Make the wheel device visible to Proton
 

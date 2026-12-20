@@ -8,7 +8,7 @@ This project folder structure:
 
 - `.` (project root)
   - Self-contained runtime wrapper and bridge source.
-  - Owns launch scripts, setup scripts, docs, deployed moza-rpm.exe, and bridge source.
+  - Owns launch scripts, setup scripts, docs, and bridge source (built to build/moza-rpm.exe).
 
 Optional external upstream mirror (not required for runtime):
 
@@ -93,7 +93,7 @@ Key files:
 
 Build and deploy manually:
 
-1. GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o moza-rpm.exe ./cmd/moza-rpm
+1. GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/moza-rpm.exe ./cmd/moza-rpm
 
 Run the unit tests (they run natively on Linux):
 

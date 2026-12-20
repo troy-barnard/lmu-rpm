@@ -13,7 +13,9 @@ source "$SCRIPT_DIR/read-secrets.sh" 2>/dev/null || {
 # Allow override via environment variable
 APP_ID="${STEAM_APP_ID:-$STEAM_APP_ID}"
 
-BINARY="$ROOT_DIR/moza-rpm.exe"
+# MOZA_CMD selects which ./cmd/<name> program to build and run (default: the bridge).
+CMD_NAME="${MOZA_CMD:-moza-rpm}"
+BINARY="$ROOT_DIR/build/${CMD_NAME}.exe"
 
 # The bridge is cross-compiled to a Windows executable so it can run inside the game's Proton prefix.
 needs_rebuild() {
@@ -39,7 +41,8 @@ build_binary() {
     echo "Go toolchain not found; install it to build moza-rpm.exe." >&2
     exit 3
   fi
-  (cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BINARY" ./cmd/moza-rpm)
+  mkdir -p "$ROOT_DIR/build"
+  (cd "$ROOT_DIR" && GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$BINARY" "./cmd/${CMD_NAME}")
 }
 
 # Determine prefix path from Steam library paths
